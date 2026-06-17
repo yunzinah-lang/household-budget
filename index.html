@@ -208,7 +208,7 @@
   #lock-screen.hidden { display: none; }
   .lock-icon { font-size: 32px; margin-bottom: 18px; }
   .lock-title { font-size: 16px; font-weight: 600; margin-bottom: 28px; color: var(--text); }
-  .pin-dots { display: flex; gap: 16px; margin-bottom: 32px; }
+  .pin-dots { display: flex; gap: 16px; margin-bottom: 32px; cursor: pointer; }
   .pin-dot { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--text3); background: transparent; transition: background .15s, border-color .15s; }
   .pin-dot.filled { background: var(--text); border-color: var(--text); }
   .pin-dot.error { border-color: var(--danger); background: var(--danger); }
@@ -235,10 +235,11 @@
 <div id="lock-screen">
   <div class="lock-icon">🏠</div>
   <div class="lock-title">PIN 번호를 입력하세요</div>
-  <div class="pin-dots" id="pin-dots">
+  <div class="pin-dots" id="pin-dots" onclick="focusPinInput()">
     <div class="pin-dot"></div><div class="pin-dot"></div><div class="pin-dot"></div><div class="pin-dot"></div>
   </div>
-  <div class="pin-keypad" id="pin-keypad"></div>
+  <input type="tel" id="pin-native-input" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="one-time-code"
+    style="position:absolute; opacity:0; height:1px; width:1px; pointer-events:none;" />
   <div class="pin-error-msg" id="pin-error"></div>
 </div>
 
@@ -666,16 +667,24 @@ const APP_PIN = '8392';
 // ===== PIN LOCK =====
 let pinInput = '';
 let appStarted = false;
+const LOCK_TIMEOUT_MS = 5 * 60 * 1000; // 5분 무활동
+let lockTimer = null;
 
-function buildKeypad() {
-  const kp = document.getElementById('pin-keypad');
-  const keys = ['1','2','3','4','5','6','7','8','9','','0','del'];
-  kp.innerHTML = keys.map(k => {
-    if (k === '') return `<div class="pin-key empty"></div>`;
-    if (k === 'del') return `<button class="pin-key" onclick="pinDelete()" aria-label="삭제">⌫</button>`;
-    return `<button class="pin-key" onclick="pinPress('${k}')">${k}</button>`;
-  }).join('');
+const pinNativeInput = document.getElementById('pin-native-input');
+
+function focusPinInput() {
+  pinNativeInput.value = '';
+  pinNativeInput.focus();
 }
+
+pinNativeInput.addEventListener('input', () => {
+  pinInput = pinNativeInput.value.replace(/[^0-9]/g, '').slice(0, 4);
+  pinNativeInput.value = pinInput;
+  renderPinDots();
+  if (pinInput.length === 4) {
+    setTimeout(checkPin, 120);
+  }
+});
 
 function renderPinDots() {
   const dots = document.querySelectorAll('.pin-dot');
@@ -685,31 +694,20 @@ function renderPinDots() {
   });
 }
 
-function pinPress(digit) {
-  if (pinInput.length >= 4) return;
-  pinInput += digit;
-  renderPinDots();
-  if (pinInput.length === 4) {
-    setTimeout(checkPin, 120);
-  }
-}
-
-function pinDelete() {
-  pinInput = pinInput.slice(0, -1);
-  renderPinDots();
-  document.getElementById('pin-error').textContent = '';
-}
-
 function checkPin() {
   if (pinInput === APP_PIN) {
     document.getElementById('lock-screen').classList.add('hidden');
     pinInput = '';
+    pinNativeInput.value = '';
+    pinNativeInput.blur();
     if (!appStarted) { startApp(); appStarted = true; }
+    resetLockTimer();
   } else {
     document.getElementById('pin-error').textContent = 'PIN 번호가 올바르지 않습니다';
     document.querySelectorAll('.pin-dot').forEach(d => d.classList.add('error'));
     setTimeout(() => {
       pinInput = '';
+      pinNativeInput.value = '';
       renderPinDots();
     }, 400);
   }
@@ -717,22 +715,36 @@ function checkPin() {
 
 function showLockScreen() {
   pinInput = '';
+  pinNativeInput.value = '';
   document.getElementById('pin-error').textContent = '';
   renderPinDots();
   document.getElementById('lock-screen').classList.remove('hidden');
 }
 
-// 백그라운드 전환 시 즉시 잠금
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden && appStarted) {
+// 5분 무활동 시 잠금
+function resetLockTimer() {
+  if (lockTimer) clearTimeout(lockTimer);
+  if (!appStarted) return;
+  lockTimer = setTimeout(() => {
     showLockScreen();
-  }
-});
-window.addEventListener('pagehide', () => {
-  if (appStarted) showLockScreen();
+  }, LOCK_TIMEOUT_MS);
+}
+
+['click', 'touchstart', 'keydown', 'scroll'].forEach(evt => {
+  document.addEventListener(evt, () => { if (appStarted) resetLockTimer(); }, { passive: true });
 });
 
-buildKeypad();
+// 탭이 백그라운드에 5분 이상 머물렀다 돌아오면 잠금
+let hiddenAt = null;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    hiddenAt = Date.now();
+  } else if (appStarted && hiddenAt && Date.now() - hiddenAt >= LOCK_TIMEOUT_MS) {
+    showLockScreen();
+  }
+  if (!document.hidden && appStarted) resetLockTimer();
+});
+
 renderPinDots();
 
 // ===== SUPABASE / LOCAL =====
@@ -1478,6 +1490,7 @@ async function sendDailySummary() {
 
 // ===== INIT =====
 // PIN 입력 후 startApp()이 호출됩니다.
+setTimeout(focusPinInput, 300);
 </script>
 </body>
 </html>
